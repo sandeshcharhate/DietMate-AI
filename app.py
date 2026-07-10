@@ -7,6 +7,30 @@ from PIL import Image
 
 import torchvision
 from torchvision.models.detection.faster_rcnn import FastRCNNPredictor
+
+import os
+import gdown
+import streamlit as st
+
+# --- DOWNLOAD MODEL FROM GOOGLE DRIVE ---
+@st.cache_resource
+def download_model_if_missing():
+    model_path = "models/dietmate_vision_weights.pth"
+    
+    # Check if the model already exists so it doesn't download every time
+    if not os.path.exists(model_path):
+        st.info("Downloading DietMate AI Vision Model... this takes about 10 seconds.")
+        os.makedirs("models", exist_ok=True)
+        
+        # PASTE YOUR GOOGLE DRIVE FILE ID HERE:
+        file_id = "1Oto9knPSlmNyEnnwwFSkRfpC1YUuuWGd" 
+        
+        url = f'https://drive.google.com/uc?id={file_id}'
+        gdown.download(url, model_path, quiet=False)
+        st.success("Model downloaded successfully!")
+
+# Trigger the download before loading the vision model
+download_model_if_missing()
  
 
 st.title("DietMate AI")
