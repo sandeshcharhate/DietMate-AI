@@ -99,6 +99,18 @@ def load_fasterrcnn_model(model_path: str = MODEL_PATH) -> torch.nn.Module:
     return model
 
 
+def _extract_feature_tensor(out: Any) -> torch.Tensor:
+    """Extract embedding tensor across transformers v4 (Tensor) and v5 (BaseModelOutputWithPooling)."""
+    if isinstance(out, torch.Tensor):
+        return out
+    pooler = getattr(out, "pooler_output", None)
+    if isinstance(pooler, torch.Tensor):
+        return pooler
+    if isinstance(out, (tuple, list)) and out and isinstance(out[0], torch.Tensor):
+        return out[0]
+    raise TypeError(f"Unexpected CLIP feature output type: {type(out)}")
+
+
 def _load_or_build_visual_prototypes(
     model,
     processor,
@@ -146,7 +158,7 @@ def _load_or_build_visual_prototypes(
         imgs = [Image.open(p).convert("RGB") for p in sampled]
         with torch.no_grad():
             inputs = processor(images=imgs, return_tensors="pt", padding=True).to(device)
-            feats = model.get_image_features(**inputs)
+            feats = _extract_feature_tensor(model.get_image_features(**inputs))
             feats = feats / feats.norm(dim=-1, keepdim=True)
         proto = feats.mean(dim=0)
         proto = proto / proto.norm()
@@ -200,7 +212,7 @@ def load_clip_recognizer(food_db) -> dict[str, Any] | None:
                     padding=True,
                     truncation=True,
                 ).to(device)
-                feats = model.get_text_features(**batch)
+                feats = _extract_feature_tensor(model.get_text_features(**batch))
                 feats = feats / feats.norm(dim=-1, keepdim=True)
                 feats_list.append(feats)
         text_features = torch.cat(feats_list, dim=0)
@@ -244,7 +256,7 @@ def _encode_clip_image(clip_bundle: dict[str, Any], image: Image.Image) -> torch
     device = clip_bundle["device"]
     inputs = processor(images=image.convert("RGB"), return_tensors="pt").to(device)
     with torch.no_grad():
-        img_feats = model.get_image_features(**inputs)
+        img_feats = _extract_feature_tensor(model.get_image_features(**inputs))
         return img_feats / img_feats.norm(dim=-1, keepdim=True)
 
 

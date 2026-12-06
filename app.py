@@ -9,7 +9,7 @@ from typing import Any
 
 import pandas as pd
 import streamlit as st
-from PIL import Image
+from PIL import Image, ImageOps
 
 from diet_coach import answer_coach_question, build_coach_gameplan
 from nutrition_db import (
@@ -300,7 +300,7 @@ def main() -> None:
     with up_col:
         uploaded_file = st.file_uploader(
             "📸 Drop or choose a meal photo",
-            type=["jpg", "jpeg", "png"],
+            type=["jpg", "jpeg", "png", "webp"],
             label_visibility="visible",
         )
     with cam_col:
@@ -315,7 +315,7 @@ def main() -> None:
     if active_file is not None:
         raw_bytes = active_file.getvalue()
         sig = hashlib.md5(raw_bytes).hexdigest()
-        image = Image.open(active_file).convert("RGB")
+        image = ImageOps.exif_transpose(Image.open(active_file)).convert("RGB")
 
         if st.session_state["last_sig"] != sig:
             with st.spinner("Scanning your meal..."):

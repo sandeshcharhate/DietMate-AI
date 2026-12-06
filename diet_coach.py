@@ -316,31 +316,36 @@ def answer_coach_question(
 ) -> str:
     """Answer follow-up coaching questions via OpenAI (if key provided) or grounded rule-based logic."""
     if api_key:
-        from openai import OpenAI
+        try:
+            from openai import OpenAI
 
-        client = OpenAI(api_key=api_key)
-        context = (
-            f"User goal: {profile['goal']}, diet: {profile['dietary_pref']}, notes: {profile.get('notes') or 'None'}. "
-            f"Daily targets: {profile['targets']}. "
-            f"Current meal: {[ (i['food_name'], i['energy_kcal'], i['protein_g'], i['carb_g']) for i in items ]}, "
-            f"Total: {meal_totals}. Remaining today: {evaluation['remaining_after_meal']}. "
-            f"Top DB recs: {recommended_df.head(5).to_dict(orient='records') if not recommended_df.empty else []}."
-        )
-        messages: list[dict[str, str]] = [
-            {
-                "role": "system",
-                "content": (
-                    "You are DietMate AI, the user's personal diet coach. Answer concisely using ONLY verified numbers "
-                    "from the context below and practical Indian nutrition guidance.\n\nContext:\n" + context
-                ),
-            }
-        ]
-        for msg in chat_history[-6:]:
-            messages.append({"role": msg["role"], "content": msg["content"]})
-        messages.append({"role": "user", "content": question})
+            client = OpenAI(api_key=api_key)
+            context = (
+                f"User goal: {profile['goal']}, diet: {profile['dietary_pref']}, notes: {profile.get('notes') or 'None'}. "
+                f"Daily targets: {profile['targets']}. "
+                f"Current meal: {[ (i['food_name'], i['energy_kcal'], i['protein_g'], i['carb_g']) for i in items ]}, "
+                f"Total: {meal_totals}. Remaining today: {evaluation['remaining_after_meal']}. "
+                f"Top DB recs: {recommended_df.head(5).to_dict(orient='records') if not recommended_df.empty else []}."
+            )
+            messages: list[dict[str, str]] = [
+                {
+                    "role": "system",
+                    "content": (
+                        "You are DietMate AI, the user's personal diet coach. Answer concisely using ONLY verified numbers "
+                        "from the context below and practical Indian nutrition guidance.\n\nContext:\n" + context
+                    ),
+                }
+            ]
+            for msg in chat_history[-6:]:
+                messages.append({"role": msg["role"], "content": msg["content"]})
+            messages.append({"role": "user", "content": question})
 
-        resp = client.chat.completions.create(model=model_name, temperature=0.4, messages=messages)
-        return resp.choices[0].message.content or ""
+            resp = client.chat.completions.create(model=model_name, temperature=0.4, messages=messages)
+            ai_reply = (resp.choices[0].message.content or "").strip()
+            if ai_reply:
+                return ai_reply
+        except Exception:
+            pass
 
     # Grounded local Q&A fallback
     q = question.lower()
