@@ -1,9 +1,10 @@
 --extra-index-url https://download.pytorch.org/whl/cpu
 torch
 torchvision
-streamlit
+streamlit>=1.50.0
 pandas
 openpyxl
 Pillow
 openai
 gdown
+transformers

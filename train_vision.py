@@ -1,158 +1,165 @@
+"""Training script for DietMate AI Faster R-CNN food object detector."""
+
+from __future__ import annotations
+
 import os
 import torch
+import torchvision
 from PIL import Image
 from torch.utils.data import Dataset
-import torchvision
 from torchvision.models.detection.faster_rcnn import FastRCNNPredictor
 
+
 class CustomFoodDataset(Dataset):
-    def __init__(self, img_dir, label_dir, transforms=None):
+    def __init__(self, img_dir: str, label_dir: str, transforms=None):
         self.img_dir = img_dir
         self.label_dir = label_dir
         self.transforms = transforms
-        
-        # Grab all image files in the directory
-        self.imgs = [img for img in sorted(os.listdir(img_dir)) if img.endswith(('.jpg', '.png', '.jpeg'))]
+        self.imgs = [
+            img for img in sorted(os.listdir(img_dir))
+            if img.lower().endswith((".jpg", ".png", ".jpeg"))
+        ]
 
-    def __getitem__(self, idx):
-        # 1. Load the Image
+    def __getitem__(self, idx: int):
         img_name = self.imgs[idx]
         img_path = os.path.join(self.img_dir, img_name)
         img = Image.open(img_path).convert("RGB")
         img_width, img_height = img.size
-        
-        # 2. Find the corresponding YOLO .txt file
-        txt_name = os.path.splitext(img_name)[0] + '.txt'
+
+        txt_name = os.path.splitext(img_name)[0] + ".txt"
         txt_path = os.path.join(self.label_dir, txt_name)
-        
+
         boxes = []
         labels = []
-        
-        # 3. Parse YOLO format and convert to Faster R-CNN format
-        if os.path.exists(txt_path):
-            with open(txt_path, 'r') as f:
-                for line in f.readlines():
-                    parts = line.strip().split()
-                    if len(parts) == 5:
-                        class_id = int(parts[0])
-                        x_center = float(parts[1])
-                        y_center = float(parts[2])
-                        width = float(parts[3])
-                        height = float(parts[4])
-                        
-                        # Math: Convert normalized YOLO to absolute [xmin, ymin, xmax, ymax]
-                        xmin = (x_center - width / 2) * img_width
-                        xmax = (x_center + width / 2) * img_width
-                        ymin = (y_center - height / 2) * img_height
-                        ymax = (y_center + height / 2) * img_height
-                        
-                        boxes.append([xmin, ymin, xmax, ymax])
-                        
-                        # PyTorch Faster R-CNN expects class '0' to be the background.
-                        # So, we shift all YOLO class IDs up by 1.
-                        labels.append(class_id + 1)
 
-        # 4. Format into PyTorch Tensors
-        if len(boxes) == 0:
-            # Failsafe for images with no bounding boxes
-            boxes = torch.zeros((0, 4), dtype=torch.float32)
-            labels = torch.zeros((0,), dtype=torch.int64)
+        if os.path.exists(txt_path):
+            with open(txt_path, "r", encoding="utf-8") as f:
+                for line in f:
+                    parts = line.strip().split()
+                    if len(parts) != 5:
+                        continue
+                    class_id = int(parts[0])
+                    x_center = float(parts[1])
+                    y_center = float(parts[2])
+                    width = float(parts[3])
+                    height = float(parts[4])
+
+                    xmin = max(0.0, (x_center - width / 2.0) * img_width)
+                    xmax = min(float(img_width), (x_center + width / 2.0) * img_width)
+                    ymin = max(0.0, (y_center - height / 2.0) * img_height)
+                    ymax = min(float(img_height), (y_center + height / 2.0) * img_height)
+
+                    # Skip degenerate bounding boxes to avoid NaN losses during training
+                    if xmax <= xmin + 1.0 or ymax <= ymin + 1.0:
+                        continue
+
+                    boxes.append([xmin, ymin, xmax, ymax])
+                    # Faster R-CNN reserves class 0 for background
+                    labels.append(class_id + 1)
+
+        if not boxes:
+            boxes_t = torch.zeros((0, 4), dtype=torch.float32)
+            labels_t = torch.zeros((0,), dtype=torch.int64)
         else:
-            boxes = torch.as_tensor(boxes, dtype=torch.float32)
-            labels = torch.as_tensor(labels, dtype=torch.int64)
-        
-        target = {}
-        target["boxes"] = boxes
-        target["labels"] = labels
-        
+            boxes_t = torch.as_tensor(boxes, dtype=torch.float32)
+            labels_t = torch.as_tensor(labels, dtype=torch.int64)
+
+        target = {"boxes": boxes_t, "labels": labels_t}
         if self.transforms is not None:
             img = self.transforms(img)
-            
         return img, target
 
-    def __len__(self):
+    def __len__(self) -> int:
         return len(self.imgs)
-    
-# --- 1. Model Definition ---
-def get_custom_model(num_classes):
-    # Load the pre-trained Faster R-CNN model
+
+
+def get_custom_model(num_classes: int) -> torch.nn.Module:
     model = torchvision.models.detection.fasterrcnn_resnet50_fpn(weights="DEFAULT")
-    
-    # Get the number of input features for the classifier
     in_features = model.roi_heads.box_predictor.cls_score.in_features
-    
-    # Replace the pre-trained head with a new one for our 21 classes
     model.roi_heads.box_predictor = FastRCNNPredictor(in_features, num_classes)
-    
     return model
 
-# --- 2. Training Loop ---
-def train_model(model, data_loader, num_epochs=10):
-    # Use GPU if available, otherwise use CPU
-    device = torch.device('cuda') if torch.cuda.is_available() else torch.device('cpu')
+
+def train_model(
+    model: torch.nn.Module,
+    train_loader,
+    val_loader=None,
+    num_epochs: int = 12,
+    save_path: str = os.path.join("models", "dietmate_vision_weights.pth"),
+) -> None:
+    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     print(f"Training on device: {device}")
     model.to(device)
-    
-    # Construct an optimizer (Stochastic Gradient Descent)
+    os.makedirs(os.path.dirname(save_path) or ".", exist_ok=True)
+
     params = [p for p in model.parameters() if p.requires_grad]
     optimizer = torch.optim.SGD(params, lr=0.005, momentum=0.9, weight_decay=0.0005)
-    
+    scheduler = torch.optim.lr_scheduler.StepLR(optimizer, step_size=4, gamma=0.5)
+
+    best_val_loss = float("inf")
+
     for epoch in range(num_epochs):
         model.train()
-        epoch_loss = 0
-        
-        for images, targets in data_loader:
-            # Move images and targets to the active device (GPU/CPU)
-            images = list(image.to(device) for image in images)
+        train_loss = 0.0
+
+        for images, targets in train_loader:
+            images = [img.to(device) for img in images]
             targets = [{k: v.to(device) for k, v in t.items()} for t in targets]
-            
-            # Forward pass (calculates the loss)
+
             loss_dict = model(images, targets)
             losses = sum(loss for loss in loss_dict.values())
-            
-            # Backward pass (updates the weights)
+
             optimizer.zero_grad()
             losses.backward()
+            torch.nn.utils.clip_grad_norm_(params, max_norm=10.0)
             optimizer.step()
-            
-            epoch_loss += losses.item()
-            
-        print(f"Epoch {epoch+1}/{num_epochs} - Loss: {epoch_loss:.4f}")
-        
-    # Save the custom trained weights
-    torch.save(model.state_dict(), "dietmate_vision_weights.pth")
-    print("Model saved successfully to 'dietmate_vision_weights.pth'")
+
+            train_loss += losses.item()
+
+        scheduler.step()
+        msg = f"Epoch {epoch + 1}/{num_epochs} - Train Loss: {train_loss:.4f}"
+
+        if val_loader is not None:
+            val_loss = 0.0
+            with torch.no_grad():
+                for images, targets in val_loader:
+                    images = [img.to(device) for img in images]
+                    targets = [{k: v.to(device) for k, v in t.items()} for t in targets]
+                    loss_dict = model(images, targets)
+                    val_loss += sum(loss for loss in loss_dict.values()).item()
+            msg += f" | Val Loss: {val_loss:.4f}"
+            if val_loss < best_val_loss:
+                best_val_loss = val_loss
+                torch.save(model.state_dict(), save_path)
+                msg += " (saved best)"
+        else:
+            torch.save(model.state_dict(), save_path)
+
+        print(msg)
+
+    print(f"Training finished. Weights saved to '{save_path}'.")
 
 
-# --- 3. Execution Block (Ignition Switch) ---
 if __name__ == "__main__":
-    # Point these paths to your extracted Kaggle dataset folders
-    # Double-check these folder names based on how the zip file extracted!
-    img_dir = "dataset/train/images" 
-    label_dir = "dataset/train/labels"
-    
-    # 20 Indian foods + 1 background class
-    num_classes = 21 
-    
-    print("Initializing model...")
-    model = get_custom_model(num_classes)
-    
-    print("Loading dataset...")
-    # Apply ToTensor() because PyTorch requires images to be Tensors, not standard images
-    food_dataset = CustomFoodDataset(
-        img_dir=img_dir, 
-        label_dir=label_dir, 
-        transforms=torchvision.transforms.ToTensor()
+    train_dataset = CustomFoodDataset(
+        img_dir=os.path.join("dataset", "train", "images"),
+        label_dir=os.path.join("dataset", "train", "labels"),
+        transforms=torchvision.transforms.ToTensor(),
     )
-    
-    # The DataLoader batches the images together to speed up training
-    data_loader = torch.utils.data.DataLoader(
-        food_dataset, 
-        batch_size=2, 
-        shuffle=True, 
-        collate_fn=lambda x: tuple(zip(*x)) # Required format for Faster R-CNN
+    val_dataset = CustomFoodDataset(
+        img_dir=os.path.join("dataset", "val", "images"),
+        label_dir=os.path.join("dataset", "val", "labels"),
+        transforms=torchvision.transforms.ToTensor(),
     )
-    
-    print(f"Found {len(food_dataset)} images. Starting training phase...")
-    # We will run 5 epochs for a quick test. You can increase this to 10 or 20 later for better accuracy.
-    train_model(model, data_loader, num_epochs=5)
+
+    collate = lambda x: tuple(zip(*x))
+    train_loader = torch.utils.data.DataLoader(
+        train_dataset, batch_size=2, shuffle=True, collate_fn=collate
+    )
+    val_loader = torch.utils.data.DataLoader(
+        val_dataset, batch_size=2, shuffle=False, collate_fn=collate
+    )
+
+    print(f"Found {len(train_dataset)} train images and {len(val_dataset)} val images.")
+    model = get_custom_model(num_classes=21)
+    train_model(model, train_loader, val_loader=val_loader, num_epochs=12)
